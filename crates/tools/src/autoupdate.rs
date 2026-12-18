@@ -3,13 +3,13 @@
 //! gallery-dl) is usually what fixes a page that stopped working.
 //!
 //! - **When:** a check a few seconds after MDM starts, then again while it runs: yt-dlp and
-//!   gallery-dl at most every 6 hours, Node.js once a day, ffmpeg once a week (BtbN rebuilds it each
-//!   day, about 80 MB, for changes a merge seldom needs). When the next check is due is kept in
+//!   gallery-dl at most every 6 hours, Node.js once a day, ffmpeg once a week (about 7 MB, and
+//!   only when MDM's signed list of the builds it checked names a newer one). When the next check is due is kept in
 //!   `<tools>/updates.json`, so starting MDM many times asks GitHub nothing more. A check that
 //!   failed is tried again an hour later; it is logged, never shown as an error.
 //! - **How:** each tool's own install (`install_latest` and the like): the release's checksum list
-//!   checked against its publisher's key (yt-dlp, gallery-dl, Node.js) or its published checksums
-//!   (ffmpeg), the program against it, never an older version, installed beside the current one in
+//!   checked against its publisher's key (yt-dlp, gallery-dl, Node.js), or MDM's own signed list
+//!   of the builds it checked (ffmpeg), the program against it, never an older version, installed beside the current one in
 //!   its version's folder.
 //! - **The switch** to the new version happens only while no download, look-up or other run of MDM
 //!   (of any copy of MDM on this computer) is using that helper: a run holds the helper's
@@ -509,6 +509,11 @@ pub struct State {
     /// "Keep MDM's helpers up to date automatically" (Helpers), on unless turned off.
     #[serde(default = "yes")]
     pub auto: bool,
+    /// "Also on a metered connection" (Helpers, #2486): off (the default), the automatic checks
+    /// wait while Windows says the connection is metered. Update, Check for updates and a
+    /// failing download's own check ([`heal`]) go on any connection.
+    #[serde(default)]
+    pub on_metered: bool,
     /// Each tool's, by its name.
     #[serde(default)]
     pub tools: BTreeMap<String, ToolState>,
@@ -522,6 +527,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             auto: true,
+            on_metered: false,
             tools: BTreeMap::new(),
         }
     }
@@ -601,6 +607,11 @@ pub fn set_auto(dir: &Path, on: bool) {
     change(dir, |s| s.auto = on);
 }
 
+/// Turn the automatic checks on a metered connection on or off (#2486).
+pub fn set_on_metered(dir: &Path, on: bool) {
+    change(dir, |s| s.on_metered = on);
+}
+
 /// Whether an automatic check of a tool (`t`, checked at most `every` seconds apart) is due at
 /// `now`. A next check further away than `every` (the clock was turned back) is due too.
 pub fn due(t: &ToolState, every: i64, now: i64) -> bool {
@@ -623,11 +634,12 @@ pub fn unix_now() -> i64 {
 
 // ---- What is happening now, for the Helpers window ----------------------------------------------
 
-/// Changes to the state, the helpers' versions or the checks under way: the Helpers window reads
-/// the files again when it moves.
+/// Changes to the state, the helpers' versions, the programs chosen (`chosen`) or the checks under
+/// way: the Helpers window, and the app's status of the helpers, read the files again when it
+/// moves.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-fn bump() {
+pub(crate) fn bump() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -863,6 +875,58 @@ pub async fn check_with(
     }
 }
 
+/// MDM's own copy of `tool` installed in the tools folder `dir` at `now` (Helpers, #1801): where
+/// there is none yet, or in place of the system's (#452, #571). The tool's own install, verified
+/// as each update is, under way as a check is ([`checking`]: its download's progress, the other
+/// checks of it waiting), and written down as a check that found it, so the automatic checks go
+/// on from there. A program the person chose is theirs: it is returned, nothing installed.
+pub async fn install_own(
+    dir: &Path,
+    tool: Tool,
+    net: &mdm_engine::Options,
+    now: i64,
+) -> Result<Installed, Error> {
+    install_own_with(dir, tool, net, now, install_of(tool)).await
+}
+
+/// [`install_own`] with the tool's install given (tests: one that makes a fake program).
+pub async fn install_own_with(
+    dir: &Path,
+    tool: Tool,
+    net: &mdm_engine::Options,
+    now: i64,
+    install: Install,
+) -> Result<Installed, Error> {
+    if let Some(mine) = tool.chosen(dir) {
+        return Ok(mine);
+    }
+    let Some((_live, progress)) = Live::start(dir, tool) else {
+        return Err(Error::Busy(tool.name().to_owned()));
+    };
+    let got = match install(dir, net, Some(progress.as_ref()), None).await {
+        Ok(got) => got,
+        Err(e) => {
+            tracing::warn!("{}: installing MDM's own copy failed: {e}", tool.name());
+            return Err(e);
+        }
+    };
+    let every = tool.every();
+    change(dir, |s| {
+        let t = s.tools.entry(tool.name().to_owned()).or_default();
+        t.next = Some(now + every);
+        t.checked = Some(now);
+        t.latest = Some(got.latest.clone());
+        t.failed = None;
+    });
+    if tool == Tool::Node {
+        crate::jsruntime::retire_deno(dir);
+    }
+    let installed = ready(dir, tool)
+        .ok_or_else(|| Error::Missing(format!("{} after its install", tool.name())))?;
+    tracing::info!("{} {} installed", tool.name(), installed.version);
+    Ok(installed)
+}
+
 /// #1570: MDM's own Deno, from an earlier version, standing for its Node.js in a check of
 /// [`Tool::Node`] (`from` "Deno <version>"): the check installs Node.js as an update would, and
 /// the Deno is then removed. Not when the person chose a runtime, nor where Node.js has no build.
@@ -936,7 +1000,8 @@ pub async fn heal(
 /// - `HTTP Error 403` on the streams or the player API;
 /// - YouTube's `n challenge solving failed`, `Signature solving failed`, `nsig extraction failed`,
 ///   `Failed to extract any player response`, `Requested format is not available`,
-///   `No video formats found`, and `The following content is not available on this app` (what an
+///   `No video formats found`, `The page needs to be reloaded` (#2973: an outdated release with
+///   signed-in cookies), and `The following content is not available on this app` (what an
 ///   old release is told: `tests/fixtures/ytdlp-refusals/outdated-client.stderr`).
 ///
 /// gallery-dl's: `An unexpected error occurred: … report this issue` (an extractor that broke),
@@ -967,6 +1032,8 @@ pub fn outdated(tool: Tool, message: &str) -> bool {
                 "requested format is not available",
                 "no video formats found",
                 "is older than 90 days",
+                // YouTube to an outdated release with signed-in cookies (#2973; yt-dlp 2026.03.17, 2026-12-15).
+                "the page needs to be reloaded",
                 // YouTube to a player client it no longer serves (yt-dlp 2025.06.30, 2026-11-20).
                 "not available on this app",
             ]) && !any(&[
@@ -992,6 +1059,20 @@ pub fn outdated(tool: Tool, message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// #2486: a state written before the metered setting reads it off (the automatic checks
+    /// wait on a metered connection), and the setting is kept.
+    #[test]
+    fn the_metered_setting_is_off_unless_turned_on() {
+        let old: super::State = serde_json::from_str(r#"{"auto": true, "tools": {}}"#).unwrap();
+        assert!(old.auto && !old.on_metered);
+        assert!(!super::State::default().on_metered);
+        let dir = tempfile::tempdir().unwrap();
+        super::set_on_metered(dir.path(), true);
+        assert!(super::read(dir.path()).on_metered);
+        super::set_on_metered(dir.path(), false);
+        assert!(!super::read(dir.path()).on_metered);
+    }
+
     use super::*;
 
     const H: i64 = 3600;
@@ -1226,6 +1307,144 @@ mod tests {
         );
     }
 
+    /// #1801: Helpers installs MDM's own copy where there is none yet: under way as a check is
+    /// (its progress shown, a second install refused meanwhile), then MDM's own current copy,
+    /// written down as checked, so automatic checks go on from it (not due at once, due after
+    /// the tool's interval) and Update finds it. With a program the person chose, nothing is
+    /// installed.
+    #[tokio::test]
+    async fn a_missing_helper_is_installed_and_kept_up_to_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fn installs<'a>(
+            d: &'a Path,
+            n: &'a mdm_engine::Options,
+            p: Option<&'a crate::update::Progress>,
+            _: Option<&'a str>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Got, Error>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                // Under way: the window sees its progress, and another install waits its turn.
+                let shown = checking(d, Tool::GalleryDl).expect("under way");
+                assert!(std::ptr::eq(shown.as_ref(), p.unwrap()));
+                assert!(matches!(
+                    install_own_with(d, Tool::GalleryDl, n, 0, installs).await,
+                    Err(Error::Busy(_))
+                ));
+                let root = Tool::GalleryDl.root(d);
+                let exe = root.join("1.31.2").join("gallery-dl");
+                std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+                std::fs::write(&exe, b"gallery-dl").unwrap();
+                let settled = settle(
+                    &root,
+                    Installed {
+                        version: "1.31.2".into(),
+                        exe,
+                    },
+                )?;
+                Ok(Got {
+                    latest: "1.31.2".into(),
+                    settled: Some(settled),
+                })
+            })
+        }
+        let net = crate::net(mdm_engine::Proxy::None);
+        let t0 = 2_000_000_000;
+        assert_eq!(own(d, Tool::GalleryDl), None);
+        // Nothing of MDM's own: an update check has nothing to update.
+        assert_eq!(
+            check_with(d, Tool::GalleryDl, &net, Why::Asked, t0, installs)
+                .await
+                .unwrap(),
+            Checked::NotOurs
+        );
+        let got = install_own_with(d, Tool::GalleryDl, &net, t0, installs)
+            .await
+            .unwrap();
+        assert_eq!(got.version, "1.31.2");
+        assert_eq!(own(d, Tool::GalleryDl).unwrap(), got);
+        assert!(
+            checking(d, Tool::GalleryDl).is_none(),
+            "no longer under way"
+        );
+        let t = read(d).of(Tool::GalleryDl);
+        assert_eq!(t.latest.as_deref(), Some("1.31.2"));
+        assert_eq!(t.checked, Some(t0));
+        assert_eq!(t.next, Some(t0 + Tool::GalleryDl.every()));
+        assert_eq!(t.updated, None, "a first install is no update");
+        // Automatic updates cover it from now on.
+        assert_eq!(
+            check_with(d, Tool::GalleryDl, &net, Why::Auto, t0 + 60, installs)
+                .await
+                .unwrap(),
+            Checked::NotDue
+        );
+        assert!(matches!(
+            check_with(
+                d,
+                Tool::GalleryDl,
+                &net,
+                Why::Auto,
+                t0 + Tool::GalleryDl.every(),
+                installs
+            )
+            .await
+            .unwrap(),
+            Checked::UpToDate { .. }
+        ));
+        // The person's own program: theirs, nothing installed.
+        let other = tempfile::tempdir().unwrap();
+        let o = other.path();
+        let mine = o.join("my-gallery-dl");
+        std::fs::write(&mine, b"x").unwrap();
+        std::fs::write(
+            o.join("programs.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "gallery-dl": {"version": "1.31.0", "exe": mine}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fn never<'a>(
+            _: &'a Path,
+            _: &'a mdm_engine::Options,
+            _: Option<&'a crate::update::Progress>,
+            _: Option<&'a str>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Got, Error>> + Send + 'a>>
+        {
+            panic!("nothing to install")
+        }
+        let theirs = install_own_with(o, Tool::GalleryDl, &net, t0, never)
+            .await
+            .unwrap();
+        assert_eq!(theirs.exe, mine);
+        assert!(!Tool::GalleryDl.root(o).exists());
+    }
+
+    /// A first install that fails leaves nothing behind but the failure, said once: no
+    /// helper, nothing under way.
+    #[tokio::test]
+    async fn a_failed_first_install_leaves_nothing_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fn failing<'a>(
+            _: &'a Path,
+            _: &'a mdm_engine::Options,
+            _: Option<&'a crate::update::Progress>,
+            _: Option<&'a str>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Got, Error>> + Send + 'a>>
+        {
+            Box::pin(async { Err(Error::BadSignature) })
+        }
+        let net = crate::net(mdm_engine::Proxy::None);
+        assert!(matches!(
+            install_own_with(d, Tool::YtDlp, &net, 0, failing).await,
+            Err(Error::BadSignature)
+        ));
+        assert_eq!(own(d, Tool::YtDlp), None);
+        assert!(checking(d, Tool::YtDlp).is_none());
+    }
+
     /// `tool`'s `version` as MDM's own current copy in the tools folder `d`.
     fn fake_current(d: &Path, tool: Tool, version: &str) -> Installed {
         let root = tool.root(d);
@@ -1416,6 +1635,9 @@ mod tests {
         let Some(asset) = crate::ytdlp_asset() else {
             return; // no yt-dlp build for this system
         };
+        if crate::update::WINDOWS_7 {
+            return; // Windows 7's comes from MDM's signed list (win7.rs's own test)
+        }
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/helper-update");
         let files = tempfile::tempdir().unwrap();
         let repo = files.path().join("gh/yt-dlp/yt-dlp");
@@ -1557,6 +1779,7 @@ mod tests {
             "yt-dlp failed: [youtube] jNQXAC9IVRw: n challenge solving failed: Some formats may be missing. Ensure you have a supported JavaScript runtime and challenge solver script distribution installed.".to_owned(),
             "yt-dlp failed: [youtube] jNQXAC9IVRw: Signature solving failed: Some formats may be missing.".to_owned(),
             "yt-dlp failed: No video formats found!".to_owned(),
+            "yt-dlp failed: [youtube] aqz-KE-bpKQ: The page needs to be reloaded.".to_owned(),
             fixture("bot-check.stderr"),
             fixture("api-403.stderr"),
             fixture("stream-403.stderr"),

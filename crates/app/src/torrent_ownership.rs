@@ -5,13 +5,13 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claim {
     pub index: usize,
     pub path: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ownership {
     pub token: String,
     pub files: Vec<Claim>,
@@ -32,6 +32,20 @@ pub fn identities(
         .filter_map(|f| identity(&f.file).ok().map(|id| (f.index, id)))
         .collect()
 }
+
+/// [`identities`] of everything handed over, the files handed over closed (`later`) too.
+pub fn identities_of(
+    prepared: &mdm_torrent::authorized_storage::Prepared,
+) -> Vec<(usize, Identity)> {
+    let mut all = identities(&prepared.files);
+    all.extend(prepared.later.iter().map(|f| (f.index, f.identity)));
+    all
+}
+
+/// How many of a torrent's files a Start hands over open; the others are checked, closed, and
+/// given again one by one when the engine first uses them ([`Ownership::open_one`]): a torrent
+/// of thousands of files never holds them all open, not even while it is prepared.
+pub const KEEP_OPEN: usize = 32;
 
 /// Whether a file now at a torrent's path is another object than the one the engine holds:
 /// only files both sides can identify are compared.
@@ -97,6 +111,8 @@ use crate::win32::{
 
 /// Resolve existing ancestors too, so aliases and case differences cannot evade a claim.
 pub fn key(path: &Path) -> PathBuf {
+    #[cfg(test)]
+    tests::LOOKS.with(|n| n.set(n.get() + 1));
     let mut ancestor = path.to_owned();
     let mut tail = Vec::new();
     while !ancestor.exists() {
@@ -566,6 +582,25 @@ impl Ownership {
         use std::collections::{HashMap, HashSet};
         let mut ledger = self.load(data)?;
         let mut opened = Vec::new();
+        let mut later = Vec::new();
+        let mut pinned = Vec::new();
+        // Past the first few, a checked file is closed again and handed over by identity: the
+        // engine gets it back through `open_one`, which checks it is that same object. One whose
+        // filesystem gives no identity couldn't be checked so, and stays open.
+        let mut hand_over = |file: PreparedFile, id: Option<Identity>| match id {
+            Some(identity) if opened.len() >= KEEP_OPEN => {
+                later.push(mdm_torrent::authorized_storage::LaterFile {
+                    index: file.index,
+                    path: file.path,
+                    identity,
+                })
+            }
+            Some(_) => opened.push(file),
+            None => {
+                pinned.push(file.index);
+                opened.push(file);
+            }
+        };
         // What the ledger already says, looked up by file, and what this start adds to it:
         // a torrent of 50 000 files must not cost a scan of the ledger for each of them.
         let mut owned: HashMap<usize, Vec<Identity>> = HashMap::new();
@@ -621,7 +656,8 @@ impl Ownership {
                     // The object the person agreed to, replacing what was recorded for it.
                     owned.remove(&claim.index);
                     reset.insert(claim.index);
-                    if let Ok(id) = identity(&file.file) {
+                    let id = identity(&file.file).ok();
+                    if let Some(id) = id {
                         owned.entry(claim.index).or_default().push(id);
                         new_consented.push(Receipt {
                             index: claim.index,
@@ -629,7 +665,7 @@ impl Ownership {
                             identity: id,
                         });
                     }
-                    opened.push(file);
+                    hand_over(file, id);
                     continue;
                 }
                 match path.symlink_metadata() {
@@ -659,7 +695,7 @@ impl Ownership {
                             file,
                         };
                         if allowed {
-                            opened.push(file);
+                            hand_over(file, id);
                         } else if !ticked(claim.index) {
                             // Someone else's file where an unticked one would be: left as it
                             // is, and nothing to ask.
@@ -696,7 +732,8 @@ impl Ownership {
                 }
                 match open_inside(&path, true, &expected) {
                     Ok(file) => {
-                        match identity(&file) {
+                        let id = identity(&file).ok();
+                        match id.ok_or(()) {
                             Ok(id) => {
                                 owned.entry(claim.index).or_default().push(id);
                                 reset.insert(claim.index);
@@ -714,11 +751,14 @@ impl Ownership {
                                 }
                             }
                         }
-                        opened.push(PreparedFile {
-                            index: claim.index,
-                            path,
-                            file,
-                        });
+                        hand_over(
+                            PreparedFile {
+                                index: claim.index,
+                                path,
+                                file,
+                            },
+                            id,
+                        );
                     }
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                         // Whatever won the race must be a plain file, not a link that
@@ -747,7 +787,55 @@ impl Ownership {
         result.map(|()| mdm_torrent::authorized_storage::Prepared {
             files: opened,
             parted,
+            later,
+            pinned,
         })
+    }
+
+    /// One file of the torrent given again to the engine, which closed its handle to keep the
+    /// process within its budget of open files (or was handed it closed: `Prepared::later`). As
+    /// at Start: the path checked, the file opened without following a link and never made,
+    /// inside the folder it was resolved to; and it must be `want`, the very object handed over.
+    pub fn open_one(
+        &self,
+        folder: &Path,
+        dest: &Path,
+        index: usize,
+        want: Option<Identity>,
+    ) -> io::Result<mdm_torrent::authorized_storage::PreparedFile> {
+        let changed = || {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "a file of this torrent was moved, deleted or replaced",
+            )
+        };
+        let want = want.ok_or_else(changed)?;
+        let claim = self
+            .files
+            .iter()
+            .find(|c| c.index == index)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        mdm_torrent::check_relative_path(&claim.path)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let multi = self.files.len() != 1;
+        let path = if multi {
+            folder.join(&claim.path)
+        } else {
+            dest.to_owned()
+        };
+        let folder_key = key(folder);
+        let expected = key(path.parent().ok_or(io::ErrorKind::InvalidInput)?);
+        if multi && !expected.starts_with(&folder_key) {
+            return Err(outside_error());
+        }
+        let file = match open_inside(&path, false, &expected) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(changed()),
+            r => r?,
+        };
+        if identity(&file).ok() != Some(want) {
+            return Err(changed());
+        }
+        Ok(mdm_torrent::authorized_storage::PreparedFile { index, path, file })
     }
 
     /// Make `path` and what is missing above it. Folders at and below `root` (the torrent's
@@ -866,6 +954,56 @@ impl Ownership {
         Ok(())
     }
 
+    /// A file or folder inside the torrent renamed on disk by MDM (Torrent → Files..., Rename,
+    /// #2738): `from` and `to` are its paths in the torrent's folder. The record follows it: the
+    /// files in it are claimed at their new paths, and each receipt (a file, a folder MDM made, a
+    /// file the person let it use) moves with it, its identity unchanged, as a rename in one
+    /// folder keeps the object. Returns the claims as they are now. A torrent of one file has
+    /// nothing inside to rename.
+    pub fn renamed(&self, data: &Path, from: &Path, to: &Path) -> io::Result<Ownership> {
+        if self.files.len() < 2
+            || mdm_torrent::check_relative_path(from).is_err()
+            || mdm_torrent::check_relative_path(to).is_err()
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let moved = |path: &Path| -> Option<PathBuf> {
+            let rest = path.strip_prefix(from).ok()?;
+            Some(if rest.as_os_str().is_empty() {
+                to.to_owned()
+            } else {
+                to.join(rest)
+            })
+        };
+        let lock = self.lock();
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.ledger_path(data).exists() {
+            let mut ledger = self.load(data)?;
+            let mut changed = false;
+            for receipt in ledger
+                .files
+                .iter_mut()
+                .chain(ledger.consented.iter_mut())
+                .chain(ledger.directories.iter_mut())
+            {
+                if let Some(at) = moved(&receipt.path) {
+                    receipt.path = at;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.save(data, &ledger)?;
+            }
+        }
+        let mut now = self.clone();
+        for claim in &mut now.files {
+            if let Some(at) = moved(&claim.path) {
+                claim.path = at;
+            }
+        }
+        Ok(now)
+    }
+
     /// Delete what this torrent made: the files whose identity still matches their receipt
     /// (all of the torrent's files were made here, ticked or not), then the folders it made,
     /// when empty. Anything else, and anything another download claims, stays; the files of
@@ -929,10 +1067,23 @@ impl Ownership {
             }
             match identity_at(&path) {
                 Ok(id) if id == receipt.identity => {
-                    if let Err(e) = remove_owned_torrent_file(&path, receipt.identity) {
-                        failure.get_or_insert(e);
+                    match remove_owned_torrent_file(&path, receipt.identity) {
+                        // Android refuses an app the files another app made (its inode was
+                        // given to that file since, #2475): not MDM's, so it stays and is said
+                        // to stay, as any file MDM didn't make.
+                        Err(e)
+                            if cfg!(target_os = "android")
+                                && e.kind() == io::ErrorKind::PermissionDenied => {}
+                        Err(e) => {
+                            failure.get_or_insert(e);
+                        }
+                        Ok(_) => {}
                     }
                 }
+                // The same on opening it to read what it is (Android doesn't let MDM open it).
+                Err(e)
+                    if cfg!(target_os = "android")
+                        && e.kind() == io::ErrorKind::PermissionDenied => {}
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {
                     failure.get_or_insert(e);
                 }
@@ -1106,6 +1257,11 @@ pub fn delete_outer_folder(bytes: &[u8], folder: &Path, protected: &[PathBuf]) -
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// How many paths [`key`] resolved on the disk on this thread (each test is a thread).
+        pub(super) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     fn owner(paths: &[&str]) -> Ownership {
         Ownership {
             token: mdm_ipc::random_token(),
@@ -1118,6 +1274,63 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// #2738: a folder inside the torrent renamed on disk by MDM stays MDM's: the files are
+    /// handed over again at their new paths without a question, and Delete with files removes
+    /// them there, and the folder, as it would have at the old paths.
+    #[test]
+    fn a_renamed_folder_stays_ours_at_its_new_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("output");
+        let data = tmp.path().join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        let own = owner(&["video.mkv", "subs/a.srt", "subs/b.srt"]);
+        own.initialize(&data, &root, &root, &[]).unwrap();
+        drop(
+            own.prepare_for(&data, &root, &root, Vec::new(), None)
+                .unwrap(),
+        );
+        assert!(root.join("subs/b.srt").is_file());
+
+        std::fs::rename(root.join("subs"), root.join("Subtitles")).unwrap();
+        let now = own
+            .renamed(&data, Path::new("subs"), Path::new("Subtitles"))
+            .unwrap();
+        assert_eq!(now.token, own.token);
+        let paths: Vec<_> = now.files.iter().map(|c| c.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("video.mkv"),
+                PathBuf::from("Subtitles").join("a.srt"),
+                PathBuf::from("Subtitles").join("b.srt"),
+            ]
+        );
+        let p = now
+            .prepare_for(&data, &root, &root, Vec::new(), None)
+            .unwrap();
+        let mut got: Vec<_> = p.files.iter().map(|f| f.index).collect();
+        got.sort();
+        assert_eq!(got, [0, 1, 2], "all three handed over at the new paths");
+        drop(p);
+        assert!(!root.join("subs").exists(), "nothing made at the old name");
+
+        let kept = now.delete(&data, &root, &root, true, &[]).unwrap();
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(!root.join("Subtitles").exists());
+        assert!(!root.join("video.mkv").exists());
+
+        // Nothing inside a torrent of one file, and no path out of the folder.
+        let one = owner(&["only.bin"]);
+        assert!(
+            one.renamed(&data, Path::new("only.bin"), Path::new("x"))
+                .is_err()
+        );
+        assert!(
+            own.renamed(&data, Path::new("subs"), Path::new("../x"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -1659,6 +1872,60 @@ mod tests {
         assert!(swapped(&held, &now));
     }
 
+    /// A torrent of more files than a Start keeps open: the others are handed over closed, by
+    /// identity, and `open_one` gives each back only as the object handed over; one replaced,
+    /// moved away or deleted since is refused, and nothing is made in its place.
+    #[test]
+    fn direct_files_past_the_first_few_are_given_again_one_by_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Many");
+        std::fs::create_dir_all(&root).unwrap();
+        let names: Vec<String> = (0..KEEP_OPEN + 8)
+            .map(|i| format!("d{}/f{i}.bin", i % 3))
+            .collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let own = owner(&refs);
+        own.initialize(tmp.path(), &root, &root, &[]).unwrap();
+        let p = own
+            .prepare_for(tmp.path(), &root, &root, Vec::new(), None)
+            .unwrap();
+        assert_eq!(p.files.len(), KEEP_OPEN, "only the first few stay open");
+        assert_eq!(p.later.len(), 8);
+        assert!(p.pinned.is_empty());
+        assert!(
+            p.later.iter().all(|f| f.path.is_file()),
+            "made, as at Start"
+        );
+        assert_eq!(identities_of(&p).len(), KEEP_OPEN + 8);
+
+        let first = &p.later[0];
+        let got = own
+            .open_one(&root, &root, first.index, Some(first.identity))
+            .unwrap();
+        assert_eq!(got.path, first.path);
+        assert_eq!(identity(&got.file).unwrap(), first.identity);
+        drop(got);
+        // Replaced by another object: refused, and left as it is.
+        std::fs::rename(&first.path, tmp.path().join("old")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&first.path, b"other").unwrap();
+        assert!(
+            own.open_one(&root, &root, first.index, Some(first.identity))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&first.path).unwrap(), b"other");
+        // Deleted: refused, and not made again.
+        let second = &p.later[1];
+        std::fs::remove_file(&second.path).unwrap();
+        assert!(
+            own.open_one(&root, &root, second.index, Some(second.identity))
+                .is_err()
+        );
+        assert!(!second.path.exists());
+        // No identity to check it against: refused.
+        assert!(own.open_one(&root, &root, p.later[2].index, None).is_err());
+    }
+
     #[test]
     fn direct_damaged_ledger_recovers_without_granting_implicit_write_permission() {
         for damage in ["missing", "garbage", "newer", "other token"] {
@@ -1847,16 +2114,22 @@ mod tests {
         let own = owner(&refs);
         let paths: Vec<PathBuf> = names.iter().map(|n| root.join(n)).collect();
         let existing = consent_for(&paths);
-        let started = std::time::Instant::now();
+        LOOKS.with(|n| n.set(0));
         own.initialize(tmp.path(), &root, &root, &existing).unwrap();
         // Comparing every pair (each with its own look at the disk) took about 8 s at this
-        // size; looking each path up once takes a fraction of a second.
+        // size; looking each path up once takes a fraction of a second. Counted, not timed: a
+        // busy computer made the one look per path take over the 4 s this was once given.
+        let looks = LOOKS.with(std::cell::Cell::get);
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(4),
-            "{:?}",
-            started.elapsed()
+            looks <= names.len(),
+            "{looks} paths resolved for 1500 files"
         );
-        assert_eq!(own.prepare(tmp.path(), &root, &root).unwrap().len(), 1500);
+        // Every one handed over: the first few open, the others closed, by identity.
+        let p = own
+            .prepare_for(tmp.path(), &root, &root, Vec::new(), None)
+            .unwrap();
+        assert_eq!(p.files.len(), KEEP_OPEN);
+        assert_eq!(p.files.len() + p.later.len(), 1500);
     }
 
     #[test]

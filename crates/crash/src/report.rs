@@ -324,6 +324,15 @@ impl Made {
         }
         window_thread(self.analysis.as_ref()?, self.notes.freeze.as_ref()?)
     }
+
+    /// A crash's crashed thread, as its dump has it (the app reads where it crashed: #1659).
+    pub fn crashed_thread(&self) -> Option<&Thread> {
+        if self.kind != Kind::Crash {
+            return None;
+        }
+        let a = self.analysis.as_ref()?;
+        a.thread(a.requesting?)
+    }
 }
 
 /// Read `dump` (none for an exit nothing caught), write the report beside it in `data`'s crashes
@@ -375,6 +384,57 @@ pub fn make(
         analysis,
         notes,
     }
+}
+
+impl Made {
+    /// The stack the report is about (the window thread for a freeze, the crashed thread
+    /// otherwise; a panic's from where it began): what an automatic report sends (auto.rs).
+    pub fn key_frames(&self) -> &[Frame] {
+        let input = Input {
+            kind: Some(self.kind),
+            notes: self.notes.clone(),
+            analysis: self.analysis.as_ref(),
+            ..Default::default()
+        };
+        let Some(t) = key_thread(self.kind, &input) else {
+            return &[];
+        };
+        let from = if self.kind == Kind::Panic {
+            panic_entry(&t.frames)
+        } else {
+            0
+        };
+        &t.frames[from.min(t.frames.len())..]
+    }
+
+    /// A freeze's verdict in one word: `over` (before the snapshot), `running` (a loop),
+    /// `waiting` (a deadlock or I/O), `starved` (a busy computer), or `unknown`.
+    pub fn freeze_verdict(&self) -> &'static str {
+        let input = Input {
+            kind: Some(self.kind),
+            notes: self.notes.clone(),
+            analysis: self.analysis.as_ref(),
+            ..Default::default()
+        };
+        if over_before_snapshot(self.kind, &input) {
+            return "over";
+        }
+        let Some(f) = &self.notes.freeze else {
+            return "unknown";
+        };
+        let top = key_thread(self.kind, &input).and_then(|t| t.frames.first());
+        match stuck(f, top, main_module(&input)) {
+            Some(Stuck::Running) => "running",
+            Some(Stuck::Waiting) => "waiting",
+            Some(Stuck::Starved) => "starved",
+            None => "unknown",
+        }
+    }
+}
+
+/// A function's name as reports name it (no parameters, generic arguments or closures).
+pub fn trimmed_function(f: &str) -> String {
+    trim_function(f)
 }
 
 /// The kind in a sentence.
@@ -820,6 +880,32 @@ mod tests {
         assert!(!t.contains("Someone"));
         // The watchdog's thread is listed among the others.
         assert!(t.contains("-- Thread watchdog (2) --"));
+    }
+
+    /// A crash's crashed thread is the one its dump was taken for; a freeze has none (#1659).
+    #[test]
+    fn a_crash_names_the_crashed_thread() {
+        let made = Made {
+            kind: Kind::Crash,
+            text: String::new(),
+            signature: String::new(),
+            path: std::path::PathBuf::new(),
+            dump: None,
+            analysis: Some(frozen()),
+            notes: Notes::default(),
+        };
+        assert_eq!(made.crashed_thread().map(|t| t.id), Some(2));
+        assert_eq!(made.frozen_window_thread(), None);
+        let freeze = Made {
+            kind: Kind::Freeze,
+            ..made.clone()
+        };
+        assert_eq!(freeze.crashed_thread(), None);
+        let panic = Made {
+            kind: Kind::Panic,
+            ..made
+        };
+        assert_eq!(panic.crashed_thread(), None);
     }
 
     /// What drew, and why, is in the report's head, before the stack and the log: a report cut

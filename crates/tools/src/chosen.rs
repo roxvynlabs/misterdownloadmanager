@@ -5,7 +5,6 @@
 //! writes it.
 
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -81,6 +80,8 @@ fn write(dir: &Path, p: &Programs) -> Result<(), Error> {
     let tmp = dir.join(format!("{FILE}.tmp"));
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, dir.join(FILE))?;
+    // A program chosen or forgotten: what the helpers are has changed (the app reads them again).
+    crate::autoupdate::bump();
     Ok(())
 }
 
@@ -154,7 +155,7 @@ pub fn ask(h: Helper, exe: &Path) -> Result<Installed, Error> {
 
 /// What `exe` says its version is, asked as `h` asks it; not `h` if it doesn't answer as `h`.
 fn version_of(h: Helper, exe: &Path) -> Result<String, Error> {
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::proc::program(exe);
     cmd.arg(match h {
         Helper::YtDlp | Helper::GalleryDl => "--version",
         Helper::Ffmpeg => "-version",

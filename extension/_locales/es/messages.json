@@ -53,6 +53,9 @@
   "status_paused": {
     "message": "En pausa: las descargas se quedan en el navegador"
   },
+  "status_site_paused": {
+    "message": "En pausa en este sitio: sus descargas se quedan en el navegador"
+  },
   "status_not_installed": {
     "message": "Mister Download Manager no está instalado o su integración con el navegador no está configurada"
   },
@@ -101,6 +104,18 @@
       }
     }
   },
+  "popup_site_pause": {
+    "message": "Pausar en $site$",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "example.com"
+      }
+    }
+  },
+  "popup_site_pause_sub": {
+    "message": "Sus descargas van al navegador hasta que desactives esto o cierres el navegador"
+  },
   "popup_open": {
     "message": "Abrir Mister Download Manager"
   },
@@ -124,6 +139,12 @@
   },
   "popup_store_chrome": {
     "message": "Añadirlo desde Chrome Web Store"
+  },
+  "popup_access": {
+    "message": "Este navegador aún no deja que Mister Download Manager lea los sitios web, así que sus descargas se quedan en el navegador."
+  },
+  "popup_access_allow": {
+    "message": "Permitir en todos los sitios"
   },
   "popup_store_firefox": {
     "message": "Añadirlo desde addons.mozilla.org"
@@ -284,6 +305,64 @@
   "popup_media_title_name": {
     "message": "Añadir el título de la página delante de los nombres de los archivos multimedia"
   },
+  "popup_images": {
+    "message": "Imágenes de esta página"
+  },
+  "popup_images_text": {
+    "message": "Busca las imágenes de esta página en el tamaño más grande que aparezca, y envía las que quieras al Capturador de enlaces."
+  },
+  "popup_images_find": {
+    "message": "Buscar imágenes"
+  },
+  "popup_images_min": {
+    "message": "Tamaño mínimo, en píxeles"
+  },
+  "popup_images_width": {
+    "message": "Anchura mínima, en píxeles"
+  },
+  "popup_images_height": {
+    "message": "Altura mínima, en píxeles"
+  },
+  "popup_images_types": {
+    "message": "Tipos de imagen"
+  },
+  "popup_images_other": {
+    "message": "Otros"
+  },
+  "popup_images_count": {
+    "message": "$shown$ de $total$ seleccionadas",
+    "placeholders": {
+      "shown": {
+        "content": "$1",
+        "example": "12"
+      },
+      "total": {
+        "content": "$2",
+        "example": "40"
+      }
+    }
+  },
+  "popup_images_unsized": {
+    "message": "Tamaño no indicado, conservadas: $n$",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "popup_images_send": {
+    "message": "Enviar al Capturador de enlaces"
+  },
+  "popup_images_sent": {
+    "message": "Enviadas al Capturador de enlaces: marca las que quieras descargar allí."
+  },
+  "popup_images_none": {
+    "message": "No se encontraron imágenes en esta página."
+  },
+  "popup_images_unreadable": {
+    "message": "El navegador no permite que los complementos lean esta página."
+  },
   "video_cant_save": {
     "message": "no se puede guardar"
   },
@@ -291,7 +370,7 @@
     "message": "Abrir publicación"
   },
   "video_drag_dots": {
-    "message": "Arrastra los puntos para moverlo por el borde"
+    "message": "Arrastra los puntos para moverlo a otra esquina o fuera del vídeo"
   },
   "video_tip": {
     "message": "Descargar $what$",
@@ -347,8 +426,14 @@
   "video_compatible": {
     "message": "Más compatible"
   },
+  "video_choice_expired": {
+    "message": "Esta opción ha caducado. Elige de nuevo una calidad."
+  },
   "popup_video_hide_fullscreen": {
     "message": "Ocultar el botón de descarga en pantalla completa"
+  },
+  "popup_video_miniplayer": {
+    "message": "Mostrar el botón de descarga sobre el minirreproductor de YouTube"
   },
   "popup_video_hide_fullscreen_title": {
     "message": "Mientras la página está en pantalla completa, sus vídeos no muestran el botón Descargar vídeo"
@@ -762,5 +847,120 @@
   },
   "popup_dl_open_remote": {
     "message": "Abrir su página"
+  },
+  "video_home": {
+    "message": "Volver a colocar el botón en su esquina"
+  },
+  "video_filter_all": {
+    "message": "Todos"
+  },
+  "video_filter_audio": {
+    "message": "Solo audio"
+  },
+  "video_filter_silent": {
+    "message": "Solo vídeo, sin sonido"
+  },
+  "video_filter_kind": {
+    "message": "Mostrar"
+  },
+  "video_filter_type": {
+    "message": "Tipo de archivo"
+  },
+  "video_filter_codec": {
+    "message": "Códec"
+  },
+  "popup_video_reset_text": {
+    "message": "Botón de descarga sobre vídeos"
+  },
+  "popup_video_reset_sub": {
+    "message": "Dónde lo moviste y los filtros de su menú, en cada sitio"
+  },
+  "popup_video_reset": {
+    "message": "Restablecer"
+  },
+  "popup_video_reset_done": {
+    "message": "De nuevo en su esquina, con el menú completo, en todos los sitios"
+  },
+  "status_links_sent": {
+    "message": "Vínculos enviados: $count$",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "10"
+      }
+    }
+  },
+  "status_links_cut": {
+    "message": "Vínculos enviados: $sent$, $left$ omitidos",
+    "placeholders": {
+      "sent": {
+        "content": "$1",
+        "example": "100"
+      },
+      "left": {
+        "content": "$2",
+        "example": "20"
+      }
+    }
+  },
+  "status_links_partial": {
+    "message": "Vínculos enviados: $sent$, rechazados: $refused$",
+    "placeholders": {
+      "sent": {
+        "content": "$1",
+        "example": "5"
+      },
+      "refused": {
+        "content": "$2",
+        "example": "2"
+      }
+    }
+  },
+  "status_links_partial_cut": {
+    "message": "Vínculos enviados: $sent$, rechazados: $refused$, $left$ omitidos",
+    "placeholders": {
+      "sent": {
+        "content": "$1",
+        "example": "5"
+      },
+      "refused": {
+        "content": "$2",
+        "example": "2"
+      },
+      "left": {
+        "content": "$3",
+        "example": "1"
+      }
+    }
+  },
+  "status_links_refused": {
+    "message": "Vínculos rechazados: $count$",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "status_links_none": {
+    "message": "No hay vínculos capturables ($left$ omitidos)",
+    "placeholders": {
+      "left": {
+        "content": "$1",
+        "example": "5"
+      }
+    }
+  },
+  "status_unreachable": {
+    "message": "Servidor no alcanzado"
+  },
+  "video_subs": {
+    "message": "Subtítulos"
+  },
+  "video_sub_none": {
+    "message": "Ninguno"
+  },
+  "popup_video_qualities": {
+    "message": "Vídeo en esta página"
   }
 }
