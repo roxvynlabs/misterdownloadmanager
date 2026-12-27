@@ -1,6 +1,8 @@
 //! Disk preflight: will a download fit where it is going? (notes/PLAN.md "Disk preflight";
 //! lessons from AB Download Manager, Motrix, JDownloader, aria2.)
 
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -37,6 +39,65 @@ pub fn resize_download_file(file: &std::fs::File, length: u64) -> std::io::Resul
         crate::sparse::set(file, true);
     }
     file.set_len(length)
+}
+
+/// `file`'s bytes and length, on the disk when this returns: what every file MDM keeps goes
+/// through before anything says it is there (progress, a rename, the original's delete).
+///
+/// On macOS a full flush (F_FULLFSYNC, what `sync_all` and `sync_data` ask for there) also empties
+/// the drive's own cache, and a file system may not know it: an SMB share answers ENOTSUP (#3252).
+/// There, and only when the answer is that the full flush isn't supported (ENOTSUP, or ENOTTY for
+/// the same), the plain `fsync` is what the share has. Any other error (a full disk, a failing
+/// one) is the flush's own.
+#[allow(clippy::disallowed_methods)] // the one place they are called (clippy.toml)
+pub fn flush(file: &File) -> io::Result<()> {
+    settle(file, file.sync_all())
+}
+
+/// [`flush`] for bytes written inside a file whose dates don't matter (cheaper on Linux).
+#[allow(clippy::disallowed_methods)]
+pub fn flush_data(file: &File) -> io::Result<()> {
+    settle(file, file.sync_data())
+}
+
+/// What a flush comes to, `full` being the system's own answer.
+fn settle(file: &File, full: io::Result<()>) -> io::Result<()> {
+    #[cfg(test)]
+    let full = refused::answer().map_or(full, Err);
+    // Asks for the plain one on Apple's systems only.
+    craft_atomic::or_plain_fsync(full, || plain(file))
+}
+
+#[cfg(unix)]
+fn plain(file: &File) -> io::Result<()> {
+    Ok(rustix::fs::fsync(file)?)
+}
+
+/// Never asked for: no other system has two flushes.
+#[cfg(not(unix))]
+fn plain(_file: &File) -> io::Result<()> {
+    Ok(())
+}
+
+/// What the next flushes on this thread are answered with, as the system would (a test's share
+/// or broken disk).
+#[cfg(test)]
+pub(crate) mod refused {
+    use std::cell::Cell;
+
+    thread_local!(static ERROR: Cell<Option<i32>> = const { Cell::new(None) });
+
+    /// `run` with every flush on this thread answered by the system's error `code`.
+    pub(crate) fn with<T>(code: i32, run: impl FnOnce() -> T) -> T {
+        ERROR.set(Some(code));
+        let out = run();
+        ERROR.set(None);
+        out
+    }
+
+    pub(super) fn answer() -> Option<std::io::Error> {
+        ERROR.get().map(std::io::Error::from_raw_os_error)
+    }
 }
 
 /// The volume `path` is on, or will be once created: a missing folder is looked up through the
@@ -125,31 +186,64 @@ pub fn check_and_promise(
 
 /// [`check_and_promise`] on the volume `key` names.
 fn promise_on(key: u64, volume: &Volume, size: u64) -> Result<Promise, Refusal> {
-    let id = NEXT_PROMISE.fetch_add(1, Ordering::Relaxed);
-    // The others' list and this file's place in it in one step: of two files checked at the same
-    // time, the second counts the first.
-    let others: Vec<(u64, Option<PathBuf>)> = {
-        let mut list = PROMISED.lock().unwrap_or_else(|e| e.into_inner());
-        let others = list
-            .iter()
-            .filter(|p| p.volume == key)
-            .map(|p| (p.size, p.part.clone()))
-            .collect();
-        list.push(Promised {
-            id,
-            volume: key,
-            size,
-            part: None,
-        });
-        others
-    };
-    // Dropped on a refusal: its place goes.
-    let promise = Promise { id };
-    let owed = others
+    // What the files listed on the volume still need, their part files asked outside the lock
+    // (a disk call).
+    let seen: Vec<(u64, Option<PathBuf>, u64)> = PROMISED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .map(|(size, part)| still_owed(*size, part.as_deref().and_then(imp::allocated)))
+        .filter(|p| p.volume == key)
+        .map(|p| (p.id, p.part.clone(), p.size))
+        .collect();
+    let seen: Vec<(u64, u64)> = seen
+        .into_iter()
+        .map(|(id, part, size)| {
+            (
+                id,
+                still_owed(size, part.as_deref().and_then(imp::allocated)),
+            )
+        })
+        .collect();
+    #[cfg(test)]
+    while_checking();
+    // Decided and listed in one step. A file is listed only once its own check passed: a refused
+    // one is never counted by another check (CI 2026-12-19: a petabyte refused, listed while its
+    // check ran, refused a small download beside it). Of two files checked at the same time, the
+    // second counts the first: one listed since the look above is counted in full.
+    let mut list = PROMISED.lock().unwrap_or_else(|e| e.into_inner());
+    let owed = list
+        .iter()
+        .filter(|p| p.volume == key)
+        .map(|p| {
+            seen.iter()
+                .find(|(id, _)| *id == p.id)
+                .map_or(p.size, |&(_, owed)| owed)
+        })
         .fold(0u64, u64::saturating_add);
-    check_beside(volume, size, owed).map(|()| promise)
+    check_beside(volume, size, owed)?;
+    let id = NEXT_PROMISE.fetch_add(1, Ordering::Relaxed);
+    list.push(Promised {
+        id,
+        volume: key,
+        size,
+        part: None,
+    });
+    Ok(Promise { id })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Run once by the next [`promise_on`] on this thread while its own check runs: a test's
+    /// other check made "at the same time", with no sleep hoping for the overlap.
+    static WHILE_CHECKING: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn while_checking() {
+    if let Some(other) = WHILE_CHECKING.take() {
+        other();
+    }
 }
 
 /// What a file of `size` bytes still needs of its drive when `allocated` bytes of it are there
@@ -616,6 +710,64 @@ mod tests {
         drop((second, elsewhere));
     }
 
+    /// `first` is checked, and while its check runs, `second` is (on its volume, `key`): what
+    /// each check answered.
+    fn checked_together(
+        key: u64,
+        v: &Volume,
+        first: u64,
+        second: u64,
+    ) -> (Result<Promise, Refusal>, Result<Promise, Refusal>) {
+        let other = std::rc::Rc::new(std::cell::RefCell::new(None));
+        WHILE_CHECKING.set(Some(Box::new({
+            let (other, v) = (other.clone(), v.clone());
+            move || *other.borrow_mut() = Some(promise_on(key, &v, second))
+        })));
+        let first = promise_on(key, v, first);
+        let second = other.borrow_mut().take().expect("the second was checked");
+        (first, second)
+    }
+
+    /// Found by CI (2026-12-19): a file too big for the drive was refused, but while its own
+    /// check ran it was listed as promised, and a small download checked at that moment on the
+    /// same drive counted its petabyte as taken: refused "not enough space". A refused file
+    /// takes nothing from the others.
+    #[test]
+    fn a_refused_file_is_never_counted_by_another_check() {
+        let v = vol(MARGIN + 100 * MIB, "NTFS");
+        let (huge, small) = checked_together(TEST_VOLUME - 3, &v, 1 << 50, MIB);
+        assert!(
+            matches!(huge, Err(Refusal::NoSpace { .. })),
+            "1 PiB doesn't fit: {huge:?}"
+        );
+        let small = small.unwrap_or_else(|e| panic!("1 MiB fits beside nothing: {e:?}"));
+        // And once its check is over, the refused file is no one's either.
+        let after = promise_on(TEST_VOLUME - 3, &v, 98 * MIB);
+        assert!(after.is_ok(), "only the 1 MiB is owed: {after:?}");
+        drop((small, after));
+    }
+
+    /// Two files that each fit but not together, checked at the same moment: one of them is
+    /// refused, whichever check ends first.
+    #[test]
+    fn of_two_files_checked_at_once_the_second_counts_the_first() {
+        let v = vol(MARGIN + 100 * MIB, "NTFS");
+        let (first, second) = checked_together(TEST_VOLUME - 4, &v, 60 * MIB, 60 * MIB);
+        assert!(
+            first.is_ok() != second.is_ok(),
+            "60 + 60 MiB on 100 free: exactly one fits ({first:?}, {second:?})"
+        );
+        let refused = first.as_ref().err().or(second.as_ref().err()).unwrap();
+        assert_eq!(
+            refused,
+            &Refusal::NoSpace {
+                needed: 60 * MIB + MARGIN + 60 * MIB,
+                free: v.free,
+            },
+            "the refused one counts the other's 60 MiB"
+        );
+    }
+
     /// What a file's data already takes on the disk is out of the free space already: only the
     /// rest of it is owed.
     #[test]
@@ -646,7 +798,7 @@ mod tests {
         let sparse = crate::sparse::set(&file, true);
         file.set_len(64 * MIB).unwrap();
         file.write_all(&vec![1u8; MIB as usize]).unwrap();
-        file.sync_all().unwrap();
+        flush(&file).unwrap();
         let on_disk = imp::allocated(&path).expect("its size on the disk");
         if sparse || cfg!(unix) {
             assert!(

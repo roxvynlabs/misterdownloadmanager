@@ -2995,6 +2995,10 @@
 #. the phone's browser: a link's long-press sheet: download it with MDM
 #, machine
 	Download link	இணைப்பைப் பதிவிறக்கவும்
+#. message or event log entry in the main window
+#. title of the notice at the start when the download list was damaged
+#, machine
+	Download list	பதிவிறக்கப் பட்டியல்
 #. text in the Scheduler's download limits
 #. {mb} and {hours} are input boxes, drawn where they stand in the translation; keep the one line break: the second line sits under the first box
 #. {mb} = a number of megabytes; {hours} = a number of hours (keep the braces as they are)
@@ -4326,8 +4330,10 @@
 #. link after why the computer can't be woken (Linux, macOS): opens the guide's page that shows how an administrator can allow it
 #, machine
 	How to allow it	அனுமதிப்பது எப்படி
-#. button in the Options window
+#. button in the Options window; text in the Download video window; text in videolookup.rs
 #. button in Test browser integration: open the help page's section for the problem
+#. link after the note that a failed video look-up used the system's yt-dlp: opens the help page that explains how MDM updates its own helpers
+#. link in the browser's video menu, after the note that a failed look-up used the system's yt-dlp: opens the help page that explains how MDM updates its own helpers
 #, machine
 	How to fix it	எப்படிச் சரிசெய்வது
 #. text in the Download video window; text in videolookup.rs; text in videophone.rs
@@ -8699,6 +8705,10 @@
 #. legend: pieces partly downloaded
 #, machine
 	Some	சில
+#. message or event log entry in the main window
+#. event log entry: a finished torrent's files changed or were deleted, so it needed to download again; MDM stopped it instead of downloading unseen, and Resume downloads what is missing
+#, machine
+	Some of its files are missing or changed: stopped, so nothing downloads without you. Resume downloads them again.	இதன் சில கோப்புகள் இல்லை அல்லது மாற்றப்பட்டுள்ளன: உங்கள் அனுமதியின்றி எதுவும் பதிவிறக்கப்படாமல் இருக்க நிறுத்தப்பட்டது. மீண்டும் தொடங்குவது விடுபட்டவற்றை மீண்டும் பதிவிறக்கும்.
 #. text in archtest.rs
 #. why a split archive (in several files, its volumes) isn't tested yet, in "{name} isn't complete ({why})": some of its files are still downloading or waiting in the list
 #, machine
@@ -9572,10 +9582,22 @@
 #. text in errors.rs
 #, machine
 	the download link has expired (refresh the download address)	பதிவிறக்க இணைப்பு காலாவதியாகிவிட்டது (பதிவிறக்க முகவரியைப் புதுப்பிக்கவும்)
+#. text in store.rs
+#, machine
+	The download list can't be read. An earlier copy is open; changes aren't saved until it can be.	பதிவிறக்கப் பட்டியலைப் படிக்க முடியவில்லை. முந்தைய நகல் திறக்கப்பட்டுள்ளது; படிக்க முடிந்த பின்னரே மாற்றங்கள் சேமிக்கப்படும்.
+#. text in store.rs
+#, machine
+	The download list can't be read. MDM starts with an empty list and doesn't save over the real one.	பதிவிறக்கப் பட்டியலைப் படிக்க முடியவில்லை. MDM வெற்றுப் பட்டியலுடன் தொடங்குகிறது; உண்மையான பட்டியலை மேலெழுதாது.
 #. message or event log entry in the main window
 #. {error} = an error message (keep the braces as they are)
 #, machine
 	The download list could not be saved: {error}. Changes are kept while MDM runs.	பதிவிறக்கப் பட்டியலைச் சேமிக்க முடியவில்லை: {error}. MDM இயங்கும் போது மாற்றங்கள் பாதுகாக்கப்படும்.
+#. text in store.rs
+#, machine
+	The download list was damaged and no earlier copy could be read. MDM starts with an empty list; the damaged one is kept as {file}.	பதிவிறக்கப் பட்டியல் சேதமடைந்துள்ளது; முந்தைய நகலைப் படிக்க முடியவில்லை. MDM வெற்றுப் பட்டியலுடன் தொடங்குகிறது; சேதமடைந்த பட்டியல் {file} என்ற பெயரில் வைக்கப்பட்டுள்ளது.
+#. text in store.rs
+#, machine
+	The download list was damaged. An earlier copy is open; the damaged one is kept as {file}.	பதிவிறக்கப் பட்டியல் சேதமடைந்துள்ளது. முந்தைய நகல் திறக்கப்பட்டுள்ளது; சேதமடைந்த பட்டியல் {file} என்ற பெயரில் வைக்கப்பட்டுள்ளது.
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend); text in phoneoptions.rs
 #, machine
 	The download manager you already know, rebuilt to be faster. Free and open source under the GNU GPL, version 3 or later. Videos are found by yt-dlp; torrents run on librqbit.	உங்களுக்கு ஏற்கனவே தெரிந்த பதிவிறக்க மேலாளர், வேகமாக இருக்க மீண்டும் உருவாக்கப்பட்டது. GNU GPL, பதிப்பு 3 அல்லது அதற்குப் பிந்தைய பதிப்பின் கீழ் இலவச மற்றும் திறந்த மூல மென்பொருள். வீடியோக்கள் yt-dlp மூலம் கண்டறியப்படுகின்றன; டோரண்ட்கள் librqbit இல் இயங்குகின்றன.
@@ -11162,8 +11184,9 @@
 #. checkbox in the Options window; text in settingsnames.rs
 #, machine
 	Use FTP in PASV mode	PASV பயன்முறையில் FTP ஐப் பயன்படுத்து
-#. text in helpers.rs
+#. text in helpers.rs; text in the Download video window
 #. Video helpers: button: go back to the copy MDM downloads and checks itself
+#. button in Download video: install MDM's own yt-dlp instead of the system's copy
 #, machine
 	Use MDM's own copy	MDM இன் சொந்த நகலைப் பயன்படுத்தவும்
 #. text in helpers.rs
@@ -11852,6 +11875,10 @@
 #. Own trackers: above the multi-line box
 #, machine
 	Your own trackers for new public torrents, one address a line:	புதிய பொது டோரண்டுகளுக்கான உங்கள் சொந்த டிராக்கர்கள், ஒரு வரிக்கு ஒரு முகவரி:
+#. text in the Download video window
+#. in Download video and the browser's video menu: the look-up failed with an error typical of an outdated yt-dlp, and MDM ran the computer's own copy (not MDM's auto-updated copy); yt-dlp is a program name
+#, machine
+	Your system's yt-dlp may be out of date; MDM updates its own copy.	உங்கள் கணினியின் yt-dlp காலாவதியாகியிருக்கலாம்; MDM தனது சொந்த நகலைப் புதுப்பித்துக்கொள்கிறது.
 #. text in helpers.rs
 #. Video helpers: {path} = the system's yt-dlp, ffmpeg or gallery-dl
 #, machine
@@ -11900,6 +11927,10 @@
 #. progress window, a video's line: the stream is copy-protected (DRM), left to the helper program yt-dlp, which refuses it
 #, machine
 	yt-dlp downloads it itself: protected (DRM)	yt-dlp அதைத் தானே பதிவிறக்குகிறது: பாதுகாக்கப்பட்டது (DRM)
+#. text in a download's progress window
+#. progress window, a video's line: the video site's bot check refused MDM's own downloader (and its browser-like connection), so the helper program yt-dlp downloads the video itself
+#, machine
+	yt-dlp downloads it itself: the site refused MDM's connection	yt-dlp இதைத் தானே பதிவிறக்குகிறது: தளம் MDM-இன் இணைப்பை நிராகரித்தது
 #. text in a download's progress window
 #. progress window, a video's line: {protocol} = a streaming protocol's short name (rtmp, rtsp, mms); MDM's own downloader doesn't speak it, so the helper program yt-dlp downloads it
 #, machine
@@ -12747,6 +12778,10 @@ extension	All qualities and subtitles...	அனைத்துத் தரங�
 #, machine
 extension	Allow on all sites	எல்லா தளங்களிலும் அனுமதி
 #. text in the browser extension
+#. name of the Alt key (Option on a Mac) in the popup's hint; the app's Options → General → Keys chooses it
+#, machine
+extension	Alt	Alt
+#. text in the browser extension
 #. choice under Send downloads to: an MDM running on another computer of the network, such as a home server; keep the name Mister Download Manager as it is
 #, machine
 extension	Another Mister Download Manager (a server)	மற்றொரு Mister Download Manager (ஒரு சர்வர்)
@@ -12849,6 +12884,14 @@ extension	Copy link	இணைப்பை நகலெடு
 #. in the menu under the download button over a video: finding the video's qualities failed; the app's own explanation follows on the next line
 #, machine
 extension	Could not look it up	தேட முடியவில்லை
+#. text in the browser extension
+#. name of the Ctrl key in the popup's hint; the app's Options → General → Keys chooses it
+#, machine
+extension	Ctrl	Ctrl
+#. text in the browser extension
+#. name of the Delete key (Del on some keyboards) in the popup's hint; the app's Options → General → Keys chooses it
+#, machine
+extension	Del/Delete	Del/Delete
 #. text in the browser extension
 #. button of the question in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads): deletes the file; verb
 #, machine
@@ -12996,9 +13039,10 @@ extension	Hide on this video	இந்த வீடியோவில் மட�
 #, machine
 extension	Hide the download button in full screen	முழுத்திரையில் பதிவிறக்க பொத்தானை மறை
 #. text in the browser extension
-#. hint in the toolbar button's popup; Alt is the keyboard key
+#. hint in the toolbar button's popup; $key$ is the keyboard key held while clicking a link (Alt by default, set in the app's Options → General → Keys)
+#. {key} = a key name such as "Alt" (keep the braces as they are)
 #, machine
-extension	Hold Alt while clicking a link to let the browser download it.	ஒரு இணைப்பைக் கிளிக் செய்யும்போது Alt ஐ அழுத்திப் பிடித்தால், உலாவி அதைப் பதிவிறக்கும்.
+extension	Hold {key} while clicking a link to let the browser download it.	ஒரு இணைப்பைக் கிளிக் செய்யும்போது {key} ஐ அழுத்திப் பிடித்தால், உலாவி அதைப் பதிவிறக்கும்.
 #. text in the browser extension
 #. link under a connection problem in the toolbar button's popup, to the help page's section for it
 #, machine
@@ -13412,6 +13456,10 @@ extension	Settings	அமைப்புகள்
 #, machine
 extension	Share...	பகிர்...
 #. text in the browser extension
+#. name of the Shift key in the popup's hint; the app's Options → General → Keys chooses it
+#, machine
+extension	Shift	Shift
+#. text in the browser extension
 #. button on the download button over a video after a download was added: shows that download in the app's window; verb; very short
 #. name of the row of filters in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads) (All, Running, Done, Failed), read by screen readers; verb
 #. label read by screen readers for the row of chips (All, Video, Audio only) that filters the list of qualities in the menu of the download button over a video; a verb, short
@@ -13467,6 +13515,10 @@ extension	Starting...	தொடங்குகிறது...
 #. video overlay menu filter label for subtitle track selection
 #, machine
 extension	Subtitles	வசனங்கள்
+#. text in the browser extension
+#. command in the menu of the download button over a video, shown when the video has subtitles: downloads only the video's subtitles (as .srt files), no video and no sound, without opening the app's window; also the short name of that download shown on the button afterwards
+#, machine
+extension	Subtitles only	துணைத்தலைப்புகள் மட்டும்
 #. text in the browser extension
 #. link at the foot of the toolbar button's popup to the creator's GitHub Sponsors page (MDM is free; this is an optional donation)
 #, machine
@@ -13568,6 +13620,10 @@ extension	This system can't do that.	இந்த சிஸ்டத்தால
 #. in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads) when the app is too old to list its downloads here
 #, machine
 extension	This version can't list its downloads here yet.	இந்த பதிப்பு அதன் பதிவிறக்கங்களை இங்கே இன்னும் பட்டியலிட முடியாது.
+#. text in the browser extension
+#. command in the menu of the download button over a video, shown when the site has a picture of the video (its thumbnail, its cover): saves only that picture (as a .jpg file), no video and no sound, without opening the app's window; also the short name of that download shown on the button afterwards
+#, machine
+extension	Thumbnail only	சிறுபடம் மட்டும்
 #. text in the browser extension
 #. button on the download button over a video when it is off on this web site: turns it on again here; verb; very short
 #, machine
